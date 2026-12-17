@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: donnees
+  group: releve
   cancel-in-progress: false
 
 jobs:
