@@ -275,13 +275,14 @@ def bandeau(pool: dict | None, vue: dict | None, mode: str) -> None:
 # --- Panneaux ------------------------------------------------------------------------------------------------
 
 def panneau_wallet(vue: dict, coul: dict) -> None:
-    lignes = sorted(vue["lignes"], key=lambda l: l["valeur"], reverse=True)
+    # classement au rendement : une stratégie ouverte plus tard (le pilote) part d'un autre capital en $
+    lignes = sorted(vue["lignes"], key=lambda l: l["valeur"] / l["v0"], reverse=True)
     best = lignes[0]
-    pnl = best["valeur"] - vue["v0"]
+    pnl = best["valeur"] - best["v0"]
     entete("Portefeuille · classement", f'meilleure : {best["nom"]}')
     html(f'<div class="big {cls(pnl)}">${best["valeur"]:,.2f}</div>'
-         f'<div class="sub">P&L <span class="{cls(pnl)}">{pnl:+.2f} $ ({pct(best["valeur"] / vue["v0"] - 1)})</span>'
-         f' · capital {vue["v0"]:.2f} $ · prix {vue["prix"]:.2f}</div>')
+         f'<div class="sub">P&L <span class="{cls(pnl)}">{pnl:+.2f} $ ({pct(best["valeur"] / best["v0"] - 1)})</span>'
+         f' · capital {best["v0"]:.2f} $ · prix {vue["prix"]:.2f}</div>')
     rows = []
     for l in lignes:
         r = l["valeur"] / l["v0"] - 1

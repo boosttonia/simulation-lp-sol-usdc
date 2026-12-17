@@ -2,7 +2,7 @@ name: Relevé du pool (toutes les 15 min)
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"   # toutes les 15 min, hors des minutes rondes (moins de retard chez GitHub)
   workflow_dispatch:
 
 permissions:
