@@ -1,0 +1,7 @@
+.venv/
+.venv-x64/
+__pycache__/
+*.pyc
+.pytest_cache/
+.streamlit/secrets.toml
+.claude/

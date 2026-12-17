@@ -1,0 +1,78 @@
+# Simulation DEFI - LP SOL USDC — configuration
+# Paper trading uniquement : aucun wallet, aucune clé privée, aucune seed phrase, aucune transaction.
+
+pool:
+  adresse: Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE   # Orca Whirlpool SOL/USDC 0,04 %
+  api_url: "https://api.orca.so/v2/solana/pools/{adresse}"
+  decimales_a: 9           # SOL
+  decimales_b: 6           # USDC
+  tick_spacing: 4
+  # Part des frais prélevée par le protocole Orca (protocolFeeRate 1300 / 10 000).
+  # Les « fees » de l'API = total payé par les traders (≈ volume × 0,04 %) ; les LP touchent le reste.
+  part_protocole: 0.13
+
+capital:
+  sol: 0.466               # 0,496 SOL du wallet - 0,03 SOL gardés pour les frais
+
+strategies:
+  fixes: [0.03, 0.05, 0.10]       # plages symétriques ±3 %, ±5 %, ±10 %
+  tve_horizons_h: [4, 12, 24]     # une stratégie TVE par horizon h
+  n_pas_hors_plage: 0             # repositionnement si hors plage depuis PLUS de N pas (0 = immédiat)
+  aligner_sur_ticks: true         # bornes arrondies au tickSpacing du pool
+
+couts:
+  frais_swap: 0.0004              # 0,04 % du montant échangé
+  glissement: 0.001               # 0,1 % de glissement de prix
+  frais_reseau_sol: 0.00002       # par transaction
+  tx_par_repositionnement: 3      # fermeture + swap + ouverture
+  tx_ouverture: 2                 # swap + ouverture (position initiale)
+  couts_ouverture_initiale: true
+  reserve_usd: 0.56               # loyer immobilisé pendant que la position est ouverte
+
+reperes:
+  taux_staking: 0.052             # 5,2 %/an, capitalisé
+
+tve:
+  fenetre_jours: 90               # fenêtre glissante de calibrage
+  seuil_quantile: 0.95            # u = 95e percentile des excursions |r|
+  pas_departs_h: 1                # un point de départ d'excursion toutes les h heures (allège le calcul)
+  recalibrage_h: 6                # réajustement de la loi de Pareto toutes les X heures
+  regime:                         # filtre de régime de volatilité
+    actif: true
+    vol_heures: 24                # volatilité « récente » mesurée sur 24 h
+    facteur: 1.5                  # on garde les périodes dont la vol est entre vol_actuelle / 1,5 et × 1,5
+    min_echantillons: 300         # sinon on prend toute la fenêtre
+  largeur_min: 0.01               # bornes candidates (basse et haute indépendantes)
+  largeur_max: 0.20
+  pas_largeur: 0.005
+
+backtest:
+  jours: 180                      # période testée (la fenêtre TVE est chargée en plus, avant)
+  intervalle: 15m                 # Binance klines SOLUSDT : 15m ou 1h
+  symbole: SOLUSDT
+  # 0 = calage automatique : frais journaliers moyens 30 j (API Orca) et liquidité active.
+  frais_journaliers_usd: 0
+  liquidite_active: 0
+  # "constant" : rendement/TVL constant (frais ∝ √prix) ;
+  # "volatilite" : en plus, frais proportionnels à la volatilité 24 h (plus de volume quand ça bouge).
+  modele_frais: volatilite
+  robustesse:
+    facteur_frais: 0.7            # frais du pool -30 %
+    facteur_glissement: 2.0       # glissement ×2
+
+walk_forward:
+  entrainement_jours: 60
+  test_jours: 30
+  fixes_largeurs: [0.01, 0.02, 0.03, 0.04, 0.05, 0.07, 0.10, 0.15, 0.20]
+  n_valeurs: [0, 2, 8]            # en pas de 15 min
+  tve_horizons_h: [4, 12, 24]
+  tve_seuils: [0.90, 0.95]
+  tve_fenetres_jours: [30, 90]
+
+direct:
+  age_max_minutes: 30             # relevé ignoré si Orca n'a pas été mis à jour depuis plus longtemps
+  dt_max_heures: 1.0              # après une panne, on ne compte pas plus d'1 h de frais d'un coup
+  historique_jours: 275           # historique 15 min conservé (data/historique_15m.csv), partagé avec le backtest
+
+notifications:
+  telegram: false                 # passe à true après avoir créé les secrets TELEGRAM_TOKEN et TELEGRAM_CHAT_ID
