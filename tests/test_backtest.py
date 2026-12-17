@@ -113,3 +113,29 @@ def test_walk_forward_hors_echantillon():
         assert l["entrainement"].split(" → ")[1] == l["test"].split(" → ")[0]
     synth = bt.synthese_walk_forward(lignes)
     assert all(s["plis"] == 2 for s in synth)
+
+
+def test_pilote_bascule_vers_la_meilleure():
+    """Prix constant : la plage étroite rapporte plus de frais, le pilote finit par la suivre."""
+    cfg = cfg_test(fixes=[0.03, 0.10], tve_horizons_h=[])
+    cfg["pilote"].update(actif=True, strategie_initiale="±10 %", fenetre_jours=14, revision_h=24, marge=0.005)
+    m = marche(cfg, serie([100.0] * 73))
+    resultats, vals = bt.simuler_defauts(cfg, m, 0, 72, detail=True)
+    res = {r[2]["strategie"]: r for r in resultats}
+    _, journal, rp = res["Pilote auto"]
+    assert rp["type"] == "pilote" and rp["suit"] == "±3 %" and rp["nb_bascules"] == 1
+    bascule = [j for j in journal if j["type"] == "bascule"]
+    assert len(bascule) == 1 and bascule[0]["raison"].startswith("bascule ±10 % → ±3 %")
+    assert bascule[0]["nouvelle_borne_basse"] == pytest.approx(97)
+    # le pilote paie la bascule : il reste entre la stratégie de départ et la meilleure
+    v = {n: a[-1] for n, a in vals.items()}
+    assert v["±10 %"] < v["Pilote auto"] < v["±3 %"]
+    assert len(vals["Pilote auto"]) == 73
+
+
+def test_pilote_reste_si_ecart_sous_la_marge():
+    from simulateur import pilote
+    assert pilote.choisir_meneuse({"a": 0.010, "b": 0.013}, "a", 0.005) == "a"
+    assert pilote.choisir_meneuse({"a": 0.010, "b": 0.020}, "a", 0.005) == "b"
+    assert pilote.choisir_meneuse({}, "a", 0.005) == "a"
+    assert pilote.performances({"a": 11.0, "b": 9.0}, {"a": 10.0, "b": 10.0}) == pytest.approx({"a": 0.1, "b": -0.1})

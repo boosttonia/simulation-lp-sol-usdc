@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
-from . import clmm, donnees, tve
+from . import clmm, donnees, pilote, tve
 from . import strategie as st
 from .config import DONNEES, charger_config, libelle, libelle_tve
 
@@ -184,8 +184,28 @@ def executer(cfg: dict, releve: dict, maintenant: datetime, dossier: Path = DONN
     h_ref = horizons[len(horizons) // 2] if horizons else None
     specs = [(libelle(w), w, None) for w in cfg["strategies"]["fixes"]] + [(libelle_tve(x), 0.0, x) for x in horizons]
 
-    journal, valeurs, notes = [], [], []
+    regles = {nom: (w, horizon) for nom, w, horizon in specs}
+    pc = cfg.get("pilote") or {}
+    if pc.get("actif"):
+        specs.append((pc["nom"], None, None))
+    journal, valeurs, notes, v_now = [], [], [], {}
+
+    def noter(evt: dict, e: st.Etat) -> None:
+        journal.append(_arrondir({
+            "horodatage": h, **evt, **{k: e.info.get(k) for k in ("horizon_h", "u", "xi_haut", "beta_haut",
+                                                                 "xi_bas", "beta_bas", "d_bas", "d_haut",
+                                                                 "esperance_nette")},
+            "ecart_vs_hodl_sol": evt["valeur_nette"] - v_sol,
+            "ecart_vs_hodl_initial": evt["valeur_nette"] - e.hodl_initial(p),
+            "ecart_vs_staking": evt["valeur_nette"] - v_stk}))
+
     for nom, w, horizon in specs:
+        pil = None
+        if w is None:                               # pilote : règle de la stratégie suivie
+            pil = etat.setdefault("pilote", {"suit": None, "revise_le": None, "historique": []})
+            if pil["suit"] not in regles:
+                pil["suit"] = pc["strategie_initiale"] if pc["strategie_initiale"] in regles else next(iter(regles))
+            w, horizon = regles[pil["suit"]]
         prm = st.Parametres.depuis_config(cfg, w)
         if nom in etat["strategies"]:
             e = st.Etat.from_dict(etat["strategies"][nom])
@@ -199,18 +219,21 @@ def executer(cfg: dict, releve: dict, maintenant: datetime, dossier: Path = DONN
                 notes.append(f"{nom} : historique insuffisant pour la TVE")
                 if e is None:
                     continue
+                # sans modèle, on garde les écarts de la dernière décision TVE (jamais une plage de largeur nulle)
+                d_bas, d_haut = e.info.get("d_bas") or 0.05, e.info.get("d_haut") or 0.05
+                choisir = lambda q, prm=prm, a=d_bas, b=d_haut: (*st.bornes_asymetriques(q, a, b, prm), {})  # noqa: E731
         if e is None:
             e, evt = st.ouvrir(nom, capital, p, prm, choisir)
         else:
             evt = st.pas(e, p, dt_h, frais_pool_lp, releve["liquidite"], choisir, haut, bas)
         if evt:
-            journal.append(_arrondir({
-                "horodatage": h, **evt, **{k: e.info.get(k) for k in ("horizon_h", "u", "xi_haut", "beta_haut",
-                                                                     "xi_bas", "beta_bas", "d_bas", "d_haut",
-                                                                     "esperance_nette")},
-                "ecart_vs_hodl_sol": evt["valeur_nette"] - v_sol,
-                "ecart_vs_hodl_initial": evt["valeur_nette"] - e.hodl_initial(p),
-                "ecart_vs_staking": evt["valeur_nette"] - v_stk}))
+            noter(evt, e)
+        if pil is not None:
+            evt = reviser_pilote(cfg, pil, e, v_now, regles, modeles, p, frais_h, releve["liquidite"], maintenant)
+            if evt:
+                noter(evt, e)
+        else:
+            v_now[nom] = e.valeur_nette(p)
         etat["strategies"][nom] = e.to_dict()
         h_ps = horizon if horizon is not None else h_ref
         ps = tve.p_sortie_plage(modeles.modeles[h_ps], p, e.pa, e.pb)["p_sortie"] if h_ps in modeles.modeles else None
@@ -233,6 +256,36 @@ def executer(cfg: dict, releve: dict, maintenant: datetime, dossier: Path = DONN
     f_etat.write_text(json.dumps(etat, indent=1, ensure_ascii=False), encoding="utf-8")
     return {"statut": "ok", "prix": p, "dt_heures": dt_h, "evenements": len(journal), "journal": journal,
             "notes": notes}
+
+
+def reviser_pilote(cfg: dict, pil: dict, e: st.Etat, v_now: dict, regles: dict, modeles: TVEDirect,
+                   p: float, frais_h: float, L_active: float, maintenant: datetime) -> dict | None:
+    """Une fois par `revision_h` : mémorise les valeurs des stratégies et bascule si une autre fait mieux
+    sur les `fenetre_jours` derniers jours. Retourne l'événement de bascule éventuel."""
+    pc = cfg["pilote"]
+    if pil["revise_le"] and maintenant - datetime.fromisoformat(pil["revise_le"]) < timedelta(hours=pc["revision_h"]):
+        return None
+    h = maintenant.isoformat(timespec="seconds")
+    pil["revise_le"] = h
+    debut_fenetre = maintenant - timedelta(days=pc["fenetre_jours"])
+    hist = [x for x in pil["historique"] if datetime.fromisoformat(x["h"]) >= debut_fenetre - timedelta(days=2)]
+    ref = next((x for x in hist if datetime.fromisoformat(x["h"]) >= debut_fenetre), None)
+    pil["historique"] = hist + [{"h": h, "v": dict(v_now)}]
+    if ref is None:
+        return None
+    perf = pilote.performances(v_now, ref["v"])
+    nouvelle = pilote.choisir_meneuse(perf, pil["suit"], pc["marge"])
+    if nouvelle == pil["suit"]:
+        return None
+    w, horizon = regles[nouvelle]
+    prm = st.Parametres.depuis_config(cfg, w)
+    choisir = None
+    if horizon is not None:
+        choisir = modeles.choisisseur(horizon, prm, e.valeur_position(p) + e.reserve_sol * p, frais_h, L_active)
+        if choisir is None:
+            return None                       # modèle TVE indisponible : on réessaiera à la prochaine révision
+    ancienne, pil["suit"] = pil["suit"], nouvelle
+    return pilote.basculer(e, prm, p, choisir, ancienne, nouvelle, perf)
 
 
 def ecrire_tve(chemin: Path, cfg: dict, modeles: TVEDirect, etat: dict, p: float, frais_h: float,

@@ -29,6 +29,14 @@ couts:
   couts_ouverture_initiale: true
   reserve_usd: 0.56               # loyer immobilisé pendant que la position est ouverte
 
+pilote:                           # 7e stratégie : suit la meilleure des 6 autres
+  actif: true
+  nom: "Pilote auto"
+  fenetre_jours: 14               # performance comparée sur les 14 derniers jours
+  revision_h: 24                  # le pilote réexamine son choix une fois par jour
+  marge: 0.005                    # bascule seulement si l'écart dépasse 0,5 point (évite les allers-retours)
+  strategie_initiale: "TVE 12 h"  # stratégie suivie tant qu'il n'y a pas assez d'historique
+
 reperes:
   taux_staking: 0.052             # 5,2 %/an, capitalisé
 

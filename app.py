@@ -166,11 +166,17 @@ def vue_direct(pool: dict | None) -> dict | None:
         ps = _float(dernier.p_sortie.get(nom)) if "p_sortie" in dernier else None
         lignes.append(dict(nom=nom, pa=e.pa, pb=e.pb, valeur=e.valeur_nette(prix), frais=e.frais_cumules,
                            pi=e.pi_totale(prix), couts=e.couts_cumules, repos=e.nb_repositionnements,
-                           dans=e.dans_plage(prix), v0=e.capital_initial_usd, dd=e.drawdown_max, p_sortie=ps))
+                           dans=e.dans_plage(prix), v0=e.capital_initial_usd, dd=e.drawdown_max, p_sortie=ps,
+                           suit=(etat.get("pilote") or {}).get("suit") if nom == CFG.get("pilote", {}).get("nom") else None))
     return dict(mode="DIRECT", valeurs=valeurs, journal=journal, noms=noms, lignes=lignes, prix=prix,
                 v0=cap * etat["prix_initial"], hodl_sol=cap * prix,
                 staking=stg.staking(cap, prix, jours, CFG["reperes"]["taux_staking"]),
                 jours=jours, nb_releves=len(releves))
+
+
+def _suit(fin: pd.DataFrame, n: str) -> str | None:
+    v = fin.loc[n, "suit"] if "suit" in fin.columns else None
+    return v if isinstance(v, str) and v else None
 
 
 def vue_backtest() -> dict | None:
@@ -188,7 +194,7 @@ def vue_backtest() -> dict | None:
                    frais=fin.loc[n, "frais_cumules"], pi=fin.loc[n, "perte_impermanente"],
                    couts=fin.loc[n, "couts_cumules"], repos=int(fin.loc[n, "nb_repositionnements"]),
                    dans=bool(fin.loc[n, "dans_plage"]), v0=r.loc[n, "valeur_initiale"], dd=r.loc[n, "drawdown_max"],
-                   p_sortie=None) for n in noms if n in fin.index]
+                   p_sortie=None, suit=_suit(fin, n)) for n in noms if n in fin.index]
     debut = series.horodatage.min()
     return dict(mode="BACKTEST", valeurs=valeurs, journal=jr, noms=noms, lignes=lignes, prix=float(rep.prix.iloc[-1]),
                 v0=float(r.valeur_initiale.iloc[0]), hodl_sol=float(rep.hodl_sol.iloc[-1]),
@@ -281,7 +287,8 @@ def panneau_wallet(vue: dict, coul: dict) -> None:
         r = l["valeur"] / l["v0"] - 1
         teinte = alpha(VERT if r >= 0 else ROUGE, min(0.35, 0.06 + abs(r) * 1.5))
         plage = '<span class="up">● IN</span>' if l["dans"] else '<span class="dn">● OUT</span>'
-        rows.append(f'<tr><td><span style="color:{coul[l["nom"]]}">▌</span>{l["nom"]}</td><td>{l["valeur"]:.2f}</td>'
+        suit = f'<br><span class="mu">→ suit {l["suit"]}</span>' if l.get("suit") else ""
+        rows.append(f'<tr><td><span style="color:{coul[l["nom"]]}">▌</span>{l["nom"]}{suit}</td><td>{l["valeur"]:.2f}</td>'
                     f'<td style="background:{teinte}" class="{cls(r)}">{pct(r)}</td><td class="up">{l["frais"]:.2f}</td>'
                     f'<td class="dn">{l["pi"]:.2f}</td><td class="am">{l["couts"]:.2f}</td><td>{l["repos"]}</td>'
                     f'<td class="dn">{pct(l["dd"], False)}</td><td class="vi">{pct(l["p_sortie"], False)}</td><td>{plage}</td></tr>')

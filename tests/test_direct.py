@@ -34,7 +34,7 @@ def test_cycle_complet_avec_tve(tmp_path):
     cfg = charger_config()
     hist = historique()
     r1 = direct.executer(cfg, releve(53.6), T, tmp_path, hist)
-    assert r1["statut"] == "ok" and r1["evenements"] == 6          # 3 fixes + 3 TVE ouvertes
+    assert r1["statut"] == "ok" and r1["evenements"] == 7          # 3 fixes + 3 TVE + pilote
     j = lire(tmp_path / "journal.csv")
     tve_ouv = [l for l in j if l["strategie"].startswith("TVE")]
     assert len(tve_ouv) == 3 and all(0 <= float(l["proba_sortie"]) <= 1 and l["xi_haut"] for l in tve_ouv)
@@ -52,7 +52,7 @@ def test_cycle_complet_avec_tve(tmp_path):
     etat = json.loads((tmp_path / "etat.json").read_text(encoding="utf-8"))
     assert etat["strategies"]["±3 %"]["frais_cumules"] > 0
     v = lire(tmp_path / "valeurs.csv")
-    assert len(v) == 3 * 8 and all(l["p_sortie"] != "" for l in v if not l["strategie"].startswith("Repère"))
+    assert len(v) == 3 * 9 and all(l["p_sortie"] != "" for l in v if not l["strategie"].startswith("Repère"))
     t = json.loads((tmp_path / "tve.json").read_text(encoding="utf-8"))
     assert set(t["horizons"]) == {"4", "12", "24"}
     reco = t["horizons"]["12"]["recommandation"]
@@ -62,7 +62,7 @@ def test_cycle_complet_avec_tve(tmp_path):
 
 def test_sans_historique_les_tve_attendent(tmp_path):
     r = direct.executer(charger_config(), releve(53.6), T, tmp_path, None)
-    assert r["statut"] == "ok" and r["evenements"] == 3 and len(r["notes"]) == 3
+    assert r["statut"] == "ok" and r["evenements"] == 3 and len(r["notes"]) == 4   # 3 TVE + pilote (suit TVE 12 h)
 
 
 def test_donnees_perimees(tmp_path):
@@ -89,3 +89,24 @@ def test_notification_telegram(monkeypatch):
     assert "53.900 → 57.200" in texte and "Ticks Orca" in texte and "31.0 %" in texte
     monkeypatch.delenv("TELEGRAM_TOKEN")
     assert direct.notifier([evt], cfg) == 0
+
+
+def test_pilote_en_direct_bascule(tmp_path):
+    cfg = charger_config()
+    hist = historique()
+    direct.executer(cfg, releve(53.6), T, tmp_path, hist)
+    f = tmp_path / "etat.json"
+    etat = json.loads(f.read_text(encoding="utf-8"))
+    pil = etat["pilote"]
+    assert pil["suit"] == "TVE 12 h" and len(pil["historique"]) == 1
+    # on simule une révision due, avec une référence où « ±3 % » valait très peu (forte performance)
+    pil["historique"][0]["v"]["±3 %"] = 1.0
+    pil["revise_le"] = (T - timedelta(hours=25)).isoformat()
+    f.write_text(json.dumps(etat), encoding="utf-8")
+    r = direct.executer(cfg, releve(53.7, 15), T + timedelta(minutes=15), tmp_path, hist)
+    assert r["statut"] == "ok"
+    etat = json.loads(f.read_text(encoding="utf-8"))
+    assert etat["pilote"]["suit"] == "±3 %"
+    assert etat["strategies"]["Pilote auto"]["params"]["largeur"] == 0.03
+    b = [l for l in lire(tmp_path / "journal.csv") if l["type"] == "bascule"]
+    assert len(b) == 1 and b[0]["strategie"] == "Pilote auto" and "TVE 12 h → ±3 %" in b[0]["raison"]

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import donnees, tve
+from . import donnees, pilote, tve
 from . import strategie as stg
 from .config import DONNEES, charger_config, libelle, libelle_tve
 
@@ -121,6 +121,14 @@ def strategies_defaut(cfg: dict) -> list[dict]:
                for h in cfg["strategies"]["tve_horizons_h"]])
 
 
+def pilote_actif(cfg: dict) -> bool:
+    return bool(cfg.get("pilote", {}).get("actif"))
+
+
+def spec_pilote(cfg: dict) -> dict:
+    return {"type": "pilote", "nom": cfg["pilote"]["nom"], "n": cfg["strategies"]["n_pas_hors_plage"]}
+
+
 def candidats(cfg: dict) -> list[dict]:
     wf = cfg["walk_forward"]
     out = [spec_fixe(w, n) for w in wf["fixes_largeurs"] for n in wf["n_valeurs"]]
@@ -130,19 +138,34 @@ def candidats(cfg: dict) -> list[dict]:
 
 
 def simuler(cfg: dict, m: Marche, spec: dict, i0: int, i1: int, detail: bool = False,
-            facteur_glissement: float = 1.0, pas_sortie: int = 8):
-    """Simule une stratégie de l'indice i0 à i1 (inclus)."""
+            facteur_glissement: float = 1.0, pas_sortie: int = 8, valeurs_out: list | None = None,
+            suivies: dict | None = None):
+    """Simule une stratégie de l'indice i0 à i1 (inclus).
+
+    valeurs_out : si fourni, reçoit la valeur nette à chaque pas (i0 … i1).
+    suivies : pour le pilote, {"specs": {nom: spec}, "vals": {nom: valeurs nettes i0 … i1}}.
+    """
     capital, taux = cfg["capital"]["sol"], cfg["reperes"]["taux_staking"]
-    prm = stg.Parametres.depuis_config(cfg, spec.get("largeur", 0.0), spec["n"], facteur_glissement)
     grille = tve.grille_largeurs(cfg["tve"])
     ref: list = [None]
 
+    def prm_de(s: dict) -> stg.Parametres:
+        return stg.Parametres.depuis_config(cfg, s.get("largeur", 0.0), s["n"], facteur_glissement)
+
+    courant = {"spec": spec, "nom": spec["nom"]}
+    if spec["type"] == "pilote":
+        pc = cfg["pilote"]
+        init = pc["strategie_initiale"] if pc["strategie_initiale"] in suivies["specs"] else next(iter(suivies["specs"]))
+        courant = {"spec": suivies["specs"][init], "nom": init}
+    prm = prm_de(courant["spec"])
+
     def choisisseur(i: int):
-        if spec["type"] == "fixe":
+        s = courant["spec"]
+        if s["type"] == "fixe":
             return None
 
         def choisir(p: float):
-            mod = m.cal_tve.modele(i, spec["horizon"], spec["seuil"], spec["fenetre"])
+            mod = m.cal_tve.modele(i, s["horizon"], s["seuil"], s["fenetre"])
             e = ref[0]
             v = e.valeur_position(p) + e.reserve_sol * p if e else capital * p
             pa, pb, info = tve.choisir_bornes(mod, p, v, m.frais_h[i], m.L_active, prm, grille)
@@ -175,19 +198,36 @@ def simuler(cfg: dict, m: Marche, spec: dict, i0: int, i1: int, detail: bool = F
                        "perte_impermanente": round(etat.pi_totale(p), 5), "couts_cumules": round(etat.couts_cumules, 5),
                        "borne_basse": round(etat.pa, 4), "borne_haute": round(etat.pb, 4),
                        "dans_plage": int(etat.dans_plage(p)), "hodl_initial": round(etat.hodl_initial(p), 5),
-                       "nb_repositionnements": etat.nb_repositionnements})
+                       "nb_repositionnements": etat.nb_repositionnements,
+                       **({"suit": courant["nom"]} if spec["type"] == "pilote" else {})})
 
     if detail:
         noter_evt(i0, evt)
         noter(i0)
+    if valeurs_out is not None:
+        valeurs_out.append(etat.valeur_nette(p0))
+    nb_bascules, t_rev = 0, m.t[i0]
     for i in range(i0 + 1, i1 + 1):
         dt_h = (m.t[i] - m.t[i - 1]) / 3600
         evt = stg.pas(etat, m.prix[i], dt_h, m.frais_pas[i], m.L_active, choisisseur(i), m.haut[i], m.bas[i])
-        if detail:
-            if evt:
-                noter_evt(i, evt)
-            if (i - i0) % pas_sortie == 0 or i == i1:
-                noter(i)
+        if detail and evt:
+            noter_evt(i, evt)
+        if suivies and m.t[i] - t_rev >= cfg["pilote"]["revision_h"] * 3600:
+            t_rev = m.t[i]
+            j = max(i0, int(np.searchsorted(m.t, m.t[i] - cfg["pilote"]["fenetre_jours"] * 86400)))
+            perf = {n: v[i - i0] / v[j - i0] - 1 for n, v in suivies["vals"].items()}
+            nouvelle = pilote.choisir_meneuse(perf, courant["nom"], cfg["pilote"]["marge"])
+            if nouvelle != courant["nom"]:
+                ancienne = courant["nom"]
+                courant = {"spec": suivies["specs"][nouvelle], "nom": nouvelle}
+                evt = pilote.basculer(etat, prm_de(courant["spec"]), m.prix[i], choisisseur(i), ancienne, nouvelle, perf)
+                nb_bascules += 1
+                if detail:
+                    noter_evt(i, evt)
+        if valeurs_out is not None:
+            valeurs_out.append(etat.valeur_nette(m.prix[i]))
+        if detail and ((i - i0) % pas_sortie == 0 or i == i1):
+            noter(i)
 
     pf, j = m.prix[i1], jours(i1)
     v0, vf = etat.capital_initial_usd, etat.valeur_nette(pf)
@@ -208,7 +248,27 @@ def simuler(cfg: dict, m: Marche, spec: dict, i0: int, i1: int, detail: bool = F
         "rendement_hodl_sol": r_sol, "rendement_hodl_initial": r_init, "rendement_staking": r_stk,
         "ecart_vs_hodl_sol": r - r_sol, "ecart_vs_hodl_initial": r - r_init, "ecart_vs_staking": r - r_stk,
     }
+    if spec["type"] == "pilote":
+        resume |= {"suit": courant["nom"], "nb_bascules": nb_bascules}
     return points, journal, resume
+
+
+def simuler_defauts(cfg: dict, m: Marche, i0: int, i1: int, detail: bool = False,
+                    facteur_glissement: float = 1.0):
+    """Stratégies par défaut, puis le pilote qui les suit. Retourne (résultats, valeurs nettes par stratégie)."""
+    specs = strategies_defaut(cfg)
+    resultats, vals = [], {}
+    for s in specs:
+        v: list = []
+        resultats.append(simuler(cfg, m, s, i0, i1, detail, facteur_glissement, valeurs_out=v))
+        vals[s["nom"]] = np.array(v)
+    if pilote_actif(cfg):
+        v = []
+        suivies = {"specs": {s["nom"]: s for s in specs}, "vals": dict(vals)}
+        resultats.append(simuler(cfg, m, spec_pilote(cfg), i0, i1, detail, facteur_glissement,
+                                 valeurs_out=v, suivies=suivies))
+        vals[cfg["pilote"]["nom"]] = np.array(v)
+    return resultats, vals
 
 
 def reperes(cfg: dict, m: Marche, i0: int, i1: int, pas_sortie: int = 8) -> list[dict]:
@@ -228,18 +288,39 @@ def reperes(cfg: dict, m: Marche, i0: int, i1: int, pas_sortie: int = 8) -> list
 
 # --- Walk-forward --------------------------------------------------------------------------------
 
-def walk_forward(cfg: dict, m: Marche, i_debut: int, i_fin: int, journaliser=print) -> list[dict]:
+def plis(cfg: dict, m: Marche, i_debut: int, i_fin: int):
+    """Découpage glissant : (numéro, début entraînement, début test, fin test) en indices."""
     wf = cfg["walk_forward"]
     tr, te = wf["entrainement_jours"] * 86400, wf["test_jours"] * 86400
-    cands, defauts = candidats(cfg), strategies_defaut(cfg)
-    lignes, k = [], 0
+    k = 0
     while True:
         a = m.t[i_debut] + k * te
         b, c = a + tr, a + tr + te
         if c > m.t[i_fin] + 1:
-            break
+            return
         ia, ib, ic = (int(np.searchsorted(m.t, x)) for x in (a, b, c))
-        ic = min(ic, i_fin)
+        yield k, ia, ib, min(ic, i_fin)
+        k += 1
+
+
+def walk_forward_pilote(cfg: dict, m: Marche, v: np.ndarray, i_debut: int, i_fin: int) -> list[dict]:
+    """Le pilote ne regarde que le passé : on découpe sa trajectoire sur toute la période selon les mêmes plis."""
+    capital = cfg["capital"]["sol"]
+    lignes = []
+    for k, ia, ib, ic in plis(cfg, m, i_debut, i_fin):
+        lignes.append({"pli": k + 1, "entrainement": f"{m.dates[ia]:%Y-%m-%d} → {m.dates[ib]:%Y-%m-%d}",
+                       "test": f"{m.dates[ib]:%Y-%m-%d} → {m.dates[ic]:%Y-%m-%d}", "famille": "pilote",
+                       "strategie": cfg["pilote"]["nom"],
+                       "rendement_entrainement": v[ib - i_debut] / v[ia - i_debut] - 1,
+                       "rendement_net_test": v[ic - i_debut] / v[ib - i_debut] - 1,
+                       "rendement_hodl_sol_test": stg.hodl_sol(capital, m.prix[ic]) / stg.hodl_sol(capital, m.prix[ib]) - 1})
+    return lignes
+
+
+def walk_forward(cfg: dict, m: Marche, i_debut: int, i_fin: int, journaliser=print) -> list[dict]:
+    cands, defauts = candidats(cfg), strategies_defaut(cfg)
+    lignes = []
+    for k, ia, ib, ic in plis(cfg, m, i_debut, i_fin):
         train = [simuler(cfg, m, s, ia, ib)[2] | {"_spec": s} for s in cands]
         meilleurs = {
             "fixe optimisée": max((r for r in train if r["type"] == "fixe"), key=lambda r: r["rendement_net"]),
@@ -262,7 +343,6 @@ def walk_forward(cfg: dict, m: Marche, i_debut: int, i_fin: int, journaliser=pri
                                                            "rendement_hodl_initial", "rendement_staking")}})
         journaliser(f"  pli {k + 1} : meilleure globale {meilleurs['meilleure globale']['strategie']} "
                     f"(entraînement {meilleurs['meilleure globale']['rendement_net'] * 100:+.1f} %)")
-        k += 1
     return lignes
 
 
@@ -270,7 +350,7 @@ def synthese_walk_forward(lignes: list[dict]) -> list[dict]:
     """Rendement hors échantillon chaîné sur tous les plis, par famille / stratégie."""
     groupes: dict = {}
     for l in lignes:
-        cle = l["famille"] if l["famille"] != "référence" else l["strategie"]
+        cle = l["famille"] if l["famille"] not in ("référence", "pilote") else l["strategie"]
         g = groupes.setdefault(cle, {"oos": 1.0, "is": [], "sol": 1.0, "plis": 0})
         g["oos"] *= 1 + l["rendement_net_test"]
         g["sol"] *= 1 + l["rendement_hodl_sol_test"]
@@ -313,12 +393,14 @@ def executer(cfg: dict, rapide: bool = False, sortie: Path = DOSSIER, journalise
                 f"({i_fin - i_debut + 1} pas, historique total {len(m.t)})")
 
     series, journal, resumes = [], [], []
-    for spec in strategies_defaut(cfg):
-        pts, jr, res = simuler(cfg, m, spec, i_debut, i_fin, detail=True)
+    resultats, vals = simuler_defauts(cfg, m, i_debut, i_fin, detail=True)
+    for pts, jr, res in resultats:
         series += pts
         journal += jr
         resumes.append(res)
-        journaliser(f"  {spec['nom']:<10} {res['rendement_net'] * 100:+7.2f} %  ({res['nb_repositionnements']} repos.)")
+        extra = f", {res['nb_bascules']} bascules, suit {res['suit']}" if res["type"] == "pilote" else ""
+        journaliser(f"  {res['strategie']:<11} {res['rendement_net'] * 100:+7.2f} %  "
+                    f"({res['nb_repositionnements']} repos.{extra})")
     resumes.sort(key=lambda r: r["valeur_finale"], reverse=True)
     ecrire_csv(sortie / "series.csv", series)
     ecrire_csv(sortie / "reperes.csv", reperes(cfg, m, i_debut, i_fin))
@@ -332,9 +414,8 @@ def executer(cfg: dict, rapide: bool = False, sortie: Path = DOSSIER, journalise
                  ("les deux", rb["facteur_frais"], rb["facteur_glissement"])]
     for nom_sc, ff, fg in scenarios:
         mm = m if ff == 1.0 else construire_marche(cfg, serie, calage, ff, m.cal_tve)
-        for spec in strategies_defaut(cfg):
-            res = simuler(cfg, mm, spec, i_debut, i_fin, facteur_glissement=fg)[2]
-            robustesse.append({"scenario": nom_sc, "strategie": spec["nom"], **{
+        for _, _, res in simuler_defauts(cfg, mm, i_debut, i_fin, facteur_glissement=fg)[0]:
+            robustesse.append({"scenario": nom_sc, "strategie": res["strategie"], **{
                 k: res[k] for k in ("rendement_net", "frais_cumules", "perte_impermanente", "couts_cumules",
                                     "nb_repositionnements", "drawdown_max", "ecart_vs_hodl_sol")}})
     ecrire_csv(sortie / "robustesse.csv", robustesse)
@@ -349,6 +430,8 @@ def executer(cfg: dict, rapide: bool = False, sortie: Path = DOSSIER, journalise
         ecrire_csv(sortie / "optimisation.csv", optim)
         journaliser("Walk-forward (hors échantillon)…")
         wf = walk_forward(cfg, m, i_debut, i_fin, journaliser)
+        if pilote_actif(cfg):
+            wf += walk_forward_pilote(cfg, m, vals[cfg["pilote"]["nom"]], i_debut, i_fin)
         ecrire_csv(sortie / "walk_forward.csv", wf)
         ecrire_csv(sortie / "walk_forward_synthese.csv", synthese_walk_forward(wf))
 
@@ -357,6 +440,7 @@ def executer(cfg: dict, rapide: bool = False, sortie: Path = DOSSIER, journalise
             "debut": m.dates[i_debut].isoformat(), "fin": m.dates[i_fin].isoformat(),
             "nb_points": i_fin - i_debut + 1, "capital_sol": cfg["capital"]["sol"],
             "n_pas_hors_plage": cfg["strategies"]["n_pas_hors_plage"], "calage": calage,
+            "pilote": cfg.get("pilote"),
             "walk_forward": cfg["walk_forward"], "duree_calcul_s": round(time.time() - debut_calcul, 1)}
     (sortie / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return {"meta": meta, "resumes": resumes, "optimisation": optim, "walk_forward": wf, "robustesse": robustesse}

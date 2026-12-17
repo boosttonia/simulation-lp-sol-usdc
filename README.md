@@ -65,6 +65,19 @@ Il compare, sur le même capital fictif de 0,466 SOL :
    d'une marche aléatoire = x_bas · x_haut / σ²). Sans cet ajout, le modèle choisissait toujours ±1 %.
 5. Le modèle est recalibré toutes les 6 h (`tve.recalibrage_h`).
 
+### Pilote automatique (7e stratégie)
+Le « Pilote auto » ne choisit pas sa plage lui-même : il **suit la stratégie qui marche le mieux en ce moment**.
+- Une fois par jour (`pilote.revision_h`), il compare le rendement des 6 autres stratégies sur les
+  14 derniers jours (`pilote.fenetre_jours`).
+- Si une autre stratégie fait mieux que celle qu'il suit d'au moins 0,5 point (`pilote.marge`), il **bascule** :
+  il ferme sa position et la rouvre avec la règle de la nouvelle meneuse, en payant les coûts d'un
+  repositionnement. La marge évite les allers-retours coûteux quand deux stratégies sont au coude à coude.
+- Entre deux révisions, il se comporte exactement comme la stratégie suivie (même règle de sortie de plage).
+- Au départ, sans historique, il suit `pilote.strategie_initiale` (TVE 12 h).
+- Il ne regarde que le passé : son résultat en backtest est **hors échantillon** par construction. Il apparaît
+  aussi dans le walk-forward (découpé sur les mêmes périodes de test).
+- Chaque bascule est notée dans le journal (type « bascule », avec la raison) et envoyée sur Telegram si actif.
+
 ### Backtest
 - 180 jours de bougies Binance SOLUSDT 15 min (plus la fenêtre de calibrage de la TVE, chargée avant).
 - Frais du pool : pas d'historique gratuit, donc calage sur la **moyenne 30 jours de l'API Orca**.
