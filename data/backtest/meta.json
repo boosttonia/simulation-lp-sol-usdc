@@ -1,19 +1,19 @@
 {
-  "genere_le": "2027-01-01T10:56:36+00:00",
+  "genere_le": "2027-01-02T10:13:46+00:00",
   "source_prix": "Binance SOLUSDT 15m",
-  "debut": "2026-07-05T10:45:00+00:00",
-  "fin": "2027-01-01T10:45:00+00:00",
+  "debut": "2026-07-06T10:00:00+00:00",
+  "fin": "2027-01-02T10:00:00+00:00",
   "nb_points": 17281,
   "capital_sol": 0.466,
   "n_pas_hors_plage": 0,
   "calage": {
-    "frais_jour_total_usd": 30949.196575275342,
-    "frais_jour_lp_usd": 26925.801020489547,
+    "frais_jour_total_usd": 30393.85488245429,
+    "frais_jour_lp_usd": 26442.653747735232,
     "part_lp": 0.87,
     "source_frais": "Orca moyenne 30 j",
-    "liquidite_active": 13816896.428330876,
+    "liquidite_active": 12758478.841423474,
     "source_liquidite": "Orca (instantané)",
-    "prix_ref": 59.60300590072892,
+    "prix_ref": 59.2253904894134,
     "modele_frais": "volatilite"
   },
   "pilote": {
@@ -57,5 +57,5 @@
       90
     ]
   },
-  "duree_calcul_s": 31.1
+  "duree_calcul_s": 48.8
 }
